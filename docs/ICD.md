@@ -3,7 +3,7 @@
 | Item | Value |
 |---|---|
 | Document | KESTREL-BLE-ICD |
-| Revision | 1.5 (2026-11-01, NZDT) |
+| Revision | 1.19 (2026-12-01) |
 | Interface | Bluetooth Low Energy, Kestrel (peripheral) ↔ HOST (central) |
 | Applies to | Model `5700AL`, firmware `1.57`, hardware `Rev 14` (one unit) |
 | Reference implementation | `tools/kestrel_proto.py` (layers 1–3), `tools/kestrel_client.py` (layer 4) |
@@ -172,7 +172,7 @@ Note: reading the header as `[u8 type][u8 flag][u16 len]` is wrong. The apparent
 | 15 | K→H | 3 | `AES-CBC(KEY, IV0, Rk ‖ nonceH) ‖ 00000000` (36 B) | `Rk` is random. **Verify:** CBC-decrypt the first 32 B; bytes `[16:32]` must equal `nonceH`. |
 | 16 | H→K | 4 | `7f00` | From here on, every frame in both directions is encrypted (§5.2) |
 
-All steps VERIFIED (13 sessions; step 15 checked every time). Behaviour when auth fails: UNKNOWN.
+All steps VERIFIED (13 sessions; step 15 checked every time). Behaviour when auth fails: not observed. A step-9 proof that is not 36 bytes, or that does not verify, is expected to draw NACK `0x0b` (INFERRED).
 
 ### 5.4 Privacy PIN
 
@@ -192,7 +192,7 @@ Command names follow the vendor's naming (INFERRED for commands not exercised). 
 | `0x000a` | GetExtDevName | none | RESPONSE §7.2 | first RESPONSE | VERIFIED |
 | `0x0081` | GetPrivacyStatus | none | RESPONSE §7.3 | first RESPONSE | VERIFIED (cleartext and encrypted) |
 | `0x0084` | GetSettings | `[u8 kind]` | RESPONSE §7.4, then EOD | EOD | VERIFIED. `kind` 0/2/3 valid; 1/4/5 → NACK `0x0a`. |
-| `0x0087` | GetGun | `[u16 slot]` | 3 × RESPONSE §7.5, then EOD | EOD | VERIFIED. Slots 0–10 on this unit; 11+ → NACK `0x0b`. **Side effect: selects the gun on the device** (B-1). Restore the original selection afterwards. |
+| `0x0087` | GetGun | `[u16 slot]` | 3 × RESPONSE §7.5, then EOD | EOD | VERIFIED. Slots 0–10 on this unit; 11+ → NACK `0x0b`. The limit is the number of profiles stored, not a capacity: the device has room for 30 (INFERRED). **Side effect: selects the gun on the device** (B-1). Restore the original selection afterwards. |
 | `0x0090` | GetEnvironment | none | COMMAND `0x0091` §7.6 | that COMMAND | VERIFIED |
 | `0x0094` | GetActiveGunIndex | `[00][u16 0]` | RESPONSE §7.7 | first RESPONSE | VERIFIED. The slot selected on the device (B-2). |
 | `0x00a0` | GetRemoteSoln | `[u8 type=0][u8 counter]` | COMMAND `0x00a1` §7.8, or NACK `0x0c` | that COMMAND | VERIFIED. `counter` is a free-running byte, echoed back. |
@@ -227,24 +227,24 @@ Command names follow the vendor's naming (INFERRED for commands not exercised). 
 |---|---|---|---|---|
 | `0x0093` | CalcFullSolution | 4: `[u8 targetNumber (0xff = current)][u8 solutionId][u8 doExtraCalcs 0–2][u8 setAsActiveTgt]` | RESTRICTED | Triggers device computation. Exercised once with owner approval, args `ff 00 00 00`: the Kestrel ACKed and pushed COMMAND `0x008a` (§7.9); the selected gun and the live solution were unchanged (VERIFIED). Other argument values UNTESTED. The vendor app's "Pull Targets from Kestrel" sends `[t][t][ff][00]` for t = 0…9 and gets one `0x008a` per target (VERIFIED, observed). |
 | `0x0092` | StartStopStreaming | 9: `[u8 subsystem][u16 p][6 × u8]` | RESTRICTED | See §6.5 |
-| `0x00a9` | KeepAlive | 0 | UNTESTED | |
+| `0x00a9` | KeepAlive | 0 | UNTESTED | Expected to draw NACK `0x03` when sent by a host: the device has no entry for it (INFERRED) |
 | `0x00a8` | FreeToCommunicate | 2 | SAFE | Sent by the Kestrel to a HUD as its first frame, args `0a 00`; ACK it. Sent to the Kestrel: NACK `0x03` (§14.2). |
-| `0x0082` | PrivAuthenticate | 8 | UNTESTED | Needs `<PIN>`; not needed today |
-| `0x0083` | StopEncrypting | — | RESTRICTED | Changes link security |
-| `0x009d` | EnableNkPEX | 1 | RESTRICTED | |
+| `0x0082` | PrivAuthenticate | 8 | UNTESTED | Needs `<PIN>`; not needed today. A wrong PIN is expected to draw NACK `0x0b` (INFERRED); whether failed attempts are counted is UNKNOWN |
+| `0x0083` | StopEncrypting | — | RESTRICTED | Changes link security: after its ACK the link carries cleartext. The vendor app sends it as the first step of a firmware update |
+| `0x009d` | EnableNkPEX | 1 | RESTRICTED | Switches the link into another mode (INFERRED); effect on the session UNKNOWN |
 | `0x005e` | AB (Applied Ballistics) family: Ack/Nack/Heartbeat/StartGunDump | sub-command | RESTRICTED | |
-| `0x00a4` | SystemEvent | 2 | RESTRICTED | |
-| `0x0095` | SetActiveGunIndex | 5 | RESTRICTED | Writes state |
+| `0x00a4` | SystemEvent | 2 | RESTRICTED | Device-to-host direction only: the device has no entry for it, so a host-sent one is expected to draw NACK `0x03` (INFERRED) |
+| `0x0095` | SetActiveGunIndex | 5 | RESTRICTED | Writes state: changes the gun selected on the device, as GetGun does (B-1) |
 | `0x0091` / `0x00a1` / `0x00a7` (host→K) | SetEnvironment / SetRemoteSoln / SetTgtStatus | var | RESTRICTED | Writes state |
 | `0x0078`, `0x0079`, `0x007a`, `0x00a3`, `0x00a5`, `0x00a6`, `0x00ae`, `0x00d0` | SetUnits, SetSupTargets, SetBalInput, SetCurScreen, Set2700Wind, SetFullUnits, SetUnits(sys), SetWez | var | RESTRICTED | Writes state |
-| `0x0088` (host→K) | SetGun | var | RESTRICTED | Overwrites profiles |
+| `0x0088` (host→K) | SetGun | var | RESTRICTED | Overwrites a stored profile. The record follows as RESPONSE parts and its checksum (§7.5 part 2) is verified; a mismatch is expected to draw NACK `0x06` (INFERRED) |
 | `0x0089` (host→K) | SetFullInputs | 28 (§7.11) | RESTRICTED | Writes the current target's inputs (range, inclination, DoF); the device recalculates and pushes `0x008a`. Used by the vendor app's range/DoF controls (VERIFIED, observed). Not sent by this client. |
 | `0x008a` (K→host) | SetFullSoln | 90 | — | Full solution record, reply to `0x0093` (§7.9) |
 | `0x007a` | SetBalInput: range, DoF, inclination, latitude, WD, WS1, WS2, target speed/direction, do-extra-calcs | 17 | RESTRICTED | Writes the target inputs |
-| `0x0086` | EraseGuns | 2 | **FORBIDDEN** | Deletes gun profiles |
-| `0x00b5` | Reboot | 1 | **FORBIDDEN** | |
-| `0x0035` / `0x0036` / `0x0037` | BG11x WriteFlash / ApplyUpdate / Erase | var | **FORBIDDEN** | Radio firmware flashing |
-| bootloader / firmware-update commands (enter/query/exit bootloader, erase/apply flash) | — | — | **FORBIDDEN** | Main firmware flashing |
+| `0x0086` | EraseGuns | 2: `[u16 slot]` | **FORBIDDEN** | Deletes gun profiles permanently, with no confirmation on the device: slot `0xffff` erases every profile, any other value erases that one slot (INFERRED) |
+| `0x00b5` | Reboot | 1 | **FORBIDDEN** | Restarts the device. Firmware 1.60 has no entry for it, so NACK `0x03` is the expected result (INFERRED); it stays FORBIDDEN because that is not verified and other firmware versions may act on it |
+| `0x0035` / `0x0036` / `0x0037` | BG11x WriteFlash / ApplyUpdate / Erase | var | **FORBIDDEN** | Radio firmware flashing. Erase removes the radio's program, and a wrong or interrupted update can leave the unit without a working Bluetooth link to repair it over (INFERRED) |
+| bootloader / firmware-update commands: `0x0010` enter, `0x0011` exit, `0x0013`, `0x001d` query (and erase/apply flash) | — | — | **FORBIDDEN** | Main firmware flashing. `0x0010` needs no arguments and no confirmation: on receipt the device stores a persistent update-requested mark and resets its data log, so a single stray command can leave the unit waiting for a firmware image (INFERRED) |
 
 ### 6.5 Note on `0x0092` StartStopStreaming
 
@@ -253,6 +253,42 @@ Command names follow the vendor's naming (INFERRED for commands not exercised). 
 - One send with non-zero args (`00 e803 010101010101`) was ACKed. The Kestrel then pushed the §6.3 burst (units, target status, inputs, a full gun record) and a `0x0091`. VERIFIED once. No stop was sent afterwards; the link was simply closed.
 - After this, the owner reported that the device did not recalculate a ballistic solution until the gun profile was changed on the device (USER). The cause is not established.
 - **Do not send non-zero `0x0092` args until their semantics are established.**
+
+### 6.6 Further opcodes in the device's command table (INFERRED, none exercised)
+
+The device's command table holds more opcodes than §6.1–§6.4 list. None of the rows below has been sent to the unit, so every one is INFERRED, the names are descriptive (not the vendor's) unless stated, and argument layouts are not given: **don't send any of them with guessed arguments.** The rows describe firmware 1.60; the unit under test runs 1.57, where a few may differ.
+
+How to read the result of an unlisted opcode (INFERRED, consistent with §6.2 and §8):
+- An opcode the device has no entry for draws NACK `0x03`. The §6.2 opcodes `0x00a2`, `0x00ac`, `0x00ad` and host-sent `0x00a8` are in this class, and so are `0x00a4`, `0x00a7`, `0x00a9` and `0x00b5` when sent by a host.
+- An opcode that has an entry but no function behind it on this model draws NACK `0x0a`.
+
+| Opcode | Function | Policy | Why |
+|---|---|---|---|
+| `0x0007`, `0x0008`, `0x0009` | Identity texts, same shape as `0x0006` (§7.1). `0x0008` is the firmware version; `0x0007` and `0x0009` are UNKNOWN (model and hardware revision are candidates) | UNTESTED | Read-only |
+| `0x000b` | SetExtDevName (vendor name): stores a new device name | RESTRICTED | Persistent write |
+| `0x0032`, `0x00bf` | Radio-module information | UNTESTED | Read-only; content UNKNOWN |
+| `0x000e` | Get date and time (7 bytes) | UNTESTED | Read-only |
+| `0x000f` | Set date and time | RESTRICTED | Changes the clock; also touches the data log |
+| `0x0014`, `0x0000` | UNKNOWN reads | UNTESTED | |
+| `0x0002`–`0x0005`, `0x001a`, `0x0038` | Data-log status and record download | UNTESTED | Look read-only; layouts UNKNOWN |
+| `0x000c` / `0x000d`, `0x001b` | Get / set data-log settings | `0x000c` UNTESTED; `0x000d`, `0x001b` RESTRICTED | The setters also reset the data log |
+| `0x0001` | Clear the data log | **FORBIDDEN** | Deletes logged data |
+| `0x001f` | Current measurements with a timestamp | UNTESTED | Read-only |
+| `0x001e`, `0x002c`, `0x002d`, `0x0060` | Measurement reads, detail UNKNOWN | UNTESTED | |
+| `0x004a`, `0x004c`, `0x004e` / `0x004b`, `0x004d`, `0x004f` | Get / set measurement reference values (the altitude and barometer references are candidates) | getters UNTESTED; setters RESTRICTED | The setters change what the device reports |
+| `0x0061` | Sensor calibration control | RESTRICTED | May start or alter a calibration |
+| `0x0047`, `0x0050`, `0x0052`, `0x0054`, `0x0056`, `0x0058` | Get a one-byte device setting each; meanings UNKNOWN | UNTESTED | Read-only |
+| `0x0051`, `0x0053`, `0x0055`, `0x0057`, `0x0059` | Set the matching device setting | RESTRICTED | Persistent write |
+| `0x0025` | Restore default device settings | **FORBIDDEN** | Overwrites every stored setting |
+| `0x0085` | SetSettings (vendor name): the write counterpart of `0x0084` | RESTRICTED | Persistent write |
+| `0x007b` | Ballistics command taking 2 argument bytes; purpose UNKNOWN | RESTRICTED | Unknown side effects |
+| `0x00d3` | GetGunEnhanced (vendor name); handled by the same code as `0x0087` | UNTESTED | Expect the GetGun side effect (B-1) |
+| `0x0015` | Service: read raw storage | RESTRICTED | Returns stored data without the checks of the normal reads. Gated by a service mode; whether a normal session can be in it is UNKNOWN |
+| `0x0016` | Service: write raw storage | **FORBIDDEN** | Can overwrite any stored data, including settings, gun profiles and calibration |
+| `0x0017`–`0x0019`, `0x001c`, `0x0029`, `0x0033`, `0x0039`–`0x003d`, `0x0042` | Service: hardware tests and calibration | **FORBIDDEN** | Drive hardware directly or rewrite calibration data |
+| `0x0010`, `0x0013` | Enter firmware-update mode | **FORBIDDEN** | See §6.4: one command, with no arguments, stores a persistent update-requested mark |
+| `0x0011`, `0x001d` | Leave / query firmware-update mode | **FORBIDDEN** | Firmware-update family |
+| `0x0020`–`0x0023`, `0x0030`, `0x0031`, `0x0048`, `0x005a`–`0x005d`, `0x005f`, `0x009b` | No function on this model | UNTESTED | Expected result NACK `0x0a` |
 
 ---
 
@@ -458,10 +494,13 @@ Wind values were set on the device but not carried here, so the unset fields are
 
 | Reason | Meaning | Status |
 |---|---|---|
-| `0x03` | Command not supported (probably also used for "args too short") | VERIFIED (unsupported); INFERRED (short args) |
-| `0x0a` | Invalid argument / item not available; also solution requests on an unauthenticated HUD link (§14.2 H-11) | VERIFIED |
-| `0x0b` | Index out of range (GetGun past the last slot) | VERIFIED |
+| `0x03` | Command not supported: the device has no entry for the opcode. Also used when required arguments are missing, and when a command is not allowed on this link (`0x0081` on the HUD link, §14.2) | VERIFIED (unsupported, HUD link); INFERRED (missing args) |
+| `0x0a` | Not available: the opcode exists but this model provides no function for it or for the requested kind (as with the GetSettings kinds this unit refuses), or the function is not ready; also solution requests on an unauthenticated HUD link (§14.2 H-11) | VERIFIED (cases seen); INFERRED (general meaning) |
+| `0x0b` | The function ran and rejected the request: index out of range (GetGun past the last stored profile), a bad value, a failed check | VERIFIED (GetGun); INFERRED (other cases) |
 | `0x0c` | No solution available: the device has not computed one, e.g. because the selected gun is disabled in Manage Guns (B-1) | VERIFIED |
+| `0x06` | Checksum mismatch in a received record (SetGun data) | INFERRED |
+| `0x0d` | Used by `0x00a3` SetCurScreen and `0x00d0` SetWez; meaning UNKNOWN | INFERRED |
+| `0x01`, `0x04`, `0x05`, `0x07` | Used only by the firmware-update commands; meanings UNKNOWN | INFERRED |
 | `0x0000` with opcode `0xffff` | Kestrel could not decode the frame (e.g. cleartext sent into an encrypted session, or a malformed frame) | INFERRED |
 
 ---
@@ -485,7 +524,7 @@ Wind values were set on the device but not carried here, so the unset fields are
 | B-4 | Typical latency: ~0.2 s to ACK, about 1 s per 219 B RESPONSE part. A full GetGun takes about 3 s. | VERIFIED |
 | B-5 | **Solution unavailable after remote operations.** GetRemoteSoln NACKs `0x0c`, and the device shows no ballistic results, while the selected gun is disabled in Manage Guns. GetGun can select such a gun (B-1), and a full list read can leave the device on one. Selecting an enabled gun clears it. This is the "nudge" the device seemed to need. | VERIFIED (USER: slot 5 is disabled) |
 | B-6 | **While a target value is being edited on the device**, `0xa1` still answers, but every f32 from +23 on reads NaN. Valid values return once the edit is done (two 2 s polls during a range edit). | VERIFIED |
-| B-7 | **Slot order changes.** Editing a gun on the device moves it to slot 0, pushing the others down; untouched guns keep their order. Seen: after editing the slot-1 gun it became slot 0 and the former slot 0 became slot 1. Slot numbers are positions, not stable IDs; identify guns by name. `0x0094` follows the move. | VERIFIED (one edit) |
+| B-7 | **Slot order changes.** Editing a gun on the device moves it to slot 0, pushing the others down; untouched guns keep their order. Seen: after editing the slot-1 gun it became slot 0 and the former slot 0 became slot 1. Slot numbers are positions, not stable IDs; identify guns by name. `0x0094` follows the move. The device keeps the order as a separate list beside the stored records, so a move does not rewrite the profiles themselves (INFERRED). | VERIFIED (one edit) |
 
 ---
 
@@ -498,6 +537,7 @@ Wind values were set on the device but not carried here, so the unset fields are
 5. Meaning of `8592ffff` and the §7.4 settings fields.
 6. Sectors (§7.10): no known command selects a sector or reads its name.
 7. HUD link (§14.4): manufacturer-data bytes, which services are required, and the HUD's commands beyond GetRemoteSoln.
+8. §6.6: every row is INFERRED. With the owner's approval, the UNTESTED reads there are the cheapest to settle, starting with `0x0008` (firmware version), `0x0007`/`0x0009`, `0x000e` (date and time) and `0x001f` (current measurements). The FORBIDDEN and RESTRICTED rows stay unsent.
 
 ## 12. Revision history
 
@@ -522,6 +562,7 @@ Wind values were set on the device but not carried here, so the unset fields are
 | 1.16 | 2026-11-01 | §14 rewritten from a verified implementation: listing and lock criteria (H-2, H-3), discovery by Find Information (H-4), the LiNK service is required (H-5), FreeToCommunicate opening, the phone-link auth and GetRemoteSoln run over the HUD link with the HUD as host (H-8–H-10); implementer's guide §14.3. `0x00a8` moved to SAFE. Supersedes the 1.15 inferences. |
 | 1.17 | 2026-11-01 | §14 H-10: the full §7 read set works over the authenticated HUD link (only `0x0081` refused), so the HUD link is a second data path alongside a rangefinder in Device mode. |
 | 1.18 | 2026-11-01 | §7.9 +2 range is u24 cm (was u16: targets beyond 655.35 m wrapped); +5 is a separate 3-byte field, UNKNOWN. |
+| 1.19 | 2026-12-01 | Added §6.6: the further opcodes in the device's command table, with policy (all INFERRED, none exercised). §6.4: reasons expanded for the RESTRICTED and FORBIDDEN rows (EraseGuns argument, firmware-update entry, radio erase, StopEncrypting, Reboot). §8: `0x03`/`0x0a`/`0x0b` meanings sharpened; `0x06`, `0x0d` and the update-only reasons added. §5.3: expected auth-failure result. §6.1: GetGun limit is the stored count, capacity 30. B-7: order kept as a separate list. §11-8 added. |
 
 
 ## 13. Device mode: LiNK rangefinder link
